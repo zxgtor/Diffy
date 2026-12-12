@@ -1,0 +1,9 @@
+[package]
+name = "diffy"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = "0.38.0"
+rfd = "0.18.0"
+similar = "3.3.0"
