@@ -16,21 +16,18 @@ pub const HATCH: Color32 = Color32::from_rgb(0xEC, 0xF0, 0xF5);
 
 pub const ACCENT: Color32 = Color32::from_rgb(0x5B, 0x6C, 0xF0);
 pub const ACCENT_SOFT: Color32 = Color32::from_rgb(0xEE, 0xF0, 0xFE);
-pub const TEAL: Color32 = Color32::from_rgb(0x1E, 0xA8, 0x8D);
 pub const TEAL_LOGO: Color32 = Color32::from_rgb(0x2E, 0xC4, 0xA6);
-pub const TEAL_SOFT: Color32 = Color32::from_rgb(0xE3, 0xF7, 0xF2);
 
 pub const CHG: Color32 = Color32::from_rgb(0xFF, 0xF4, 0xDB);
 pub const CHG_S: Color32 = Color32::from_rgb(0xFF, 0xD9, 0x8A);
+/// 修改行里具体变了的词：只把字改成红色。
+pub const WORD_FG: Color32 = Color32::from_rgb(0xD9, 0x1E, 0x1E);
 pub const DEL: Color32 = Color32::from_rgb(0xFF, 0xE8, 0xE6);
 pub const DEL_S: Color32 = Color32::from_rgb(0xF7, 0xA9, 0xA2);
 pub const INS: Color32 = Color32::from_rgb(0xE2, 0xF6, 0xEA);
 pub const INS_S: Color32 = Color32::from_rgb(0x8E, 0xD9, 0xAA);
 
 pub const DIFF_FG: Color32 = Color32::from_rgb(0xC2, 0x41, 0x0C);
-pub const DIFF_SOFT: Color32 = Color32::from_rgb(0xFF, 0xE9, 0xDC);
-pub const ORPHAN_FG: Color32 = Color32::from_rgb(0x44, 0x53, 0xD6);
-pub const SAME_FG: Color32 = Color32::from_rgb(0x7A, 0x86, 0x96);
 pub const FOLDER: Color32 = Color32::from_rgb(0xE3, 0xA8, 0x2B);
 
 pub fn bold() -> FontFamily {
@@ -121,6 +118,8 @@ pub enum Icon {
     File,
     Plus,
     Close,
+    Equal,
+    Compare,
 }
 
 /// 在 rect 里画一个 16×16 坐标系的线条图标。
@@ -169,6 +168,18 @@ pub fn paint_icon(p: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Filter => {
             line(&[(2.0, 3.0), (14.0, 3.0), (9.5, 8.5), (9.5, 13.0), (6.5, 14.0), (6.5, 8.5), (2.0, 3.0)]);
         }
+        Icon::Compare => {
+            line(&[(2.0, 3.0), (7.0, 3.0), (7.0, 13.0), (2.0, 13.0), (2.0, 3.0)]);
+            line(&[(9.0, 3.0), (14.0, 3.0), (14.0, 13.0), (9.0, 13.0), (9.0, 3.0)]);
+            line(&[(3.5, 6.0), (5.5, 6.0)]);
+            line(&[(10.5, 6.0), (12.5, 6.0)]);
+            line(&[(3.5, 9.0), (5.5, 9.0)]);
+            line(&[(10.5, 9.0), (12.5, 9.0)]);
+        }
+        Icon::Equal => {
+            line(&[(3.0, 6.0), (13.0, 6.0)]);
+            line(&[(3.0, 10.5), (13.0, 10.5)]);
+        }
         Icon::Expand => line(&[(4.0, 6.0), (8.0, 10.0), (12.0, 6.0)]),
         Icon::Collapse => line(&[(4.0, 10.0), (8.0, 6.0), (12.0, 10.0)]),
         Icon::Text => {
@@ -206,11 +217,48 @@ pub enum Btn {
     Normal,
     /// 主色实心按钮
     Primary,
-    /// 无底色按钮
-    Ghost,
 }
 
 /// 工具栏按钮：图标 + 文字，高 32，圆角 8。
+/// 工具栏按钮：图标在上、文字在下，平的，没有边框。选中时浅蓝底。
+pub fn tool_button(ui: &mut Ui, icon: Icon, text: &str, selected: bool, enabled: bool) -> Response {
+    let font = ui_font(12.0);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, INK);
+    let size = vec2((galley.size().x + 16.0).max(54.0), 50.0);
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let hovered = enabled && resp.hovered();
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(rect, CornerRadius::same(6), ACCENT_SOFT);
+    } else if hovered {
+        p.rect_filled(rect, CornerRadius::same(6), HOVER);
+    }
+    let mut fg = if selected { ACCENT } else { INK2 };
+    if !enabled {
+        fg = fg.gamma_multiply(0.35);
+    }
+    let ir = Rect::from_center_size(pos2(rect.center().x, rect.min.y + 17.0), vec2(20.0, 20.0));
+    paint_icon(p, ir, icon, fg);
+    p.galley(pos2(rect.center().x - galley.size().x / 2.0, rect.min.y + 31.0), galley, fg);
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// 一个只有图标的小按钮：悬停时出现浅灰底。
+pub fn icon_button(ui: &Ui, p: &egui::Painter, r: Rect, icon: Icon, color: Color32, enabled: bool, id: impl std::hash::Hash + std::fmt::Debug, tip: &str) -> Response {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let resp = ui.interact(r, ui.scope_id().with(id), sense).on_hover_text(tip);
+    if enabled && resp.hovered() {
+        p.rect_filled(r, CornerRadius::same(6), HOVER);
+    }
+    let pad = (r.width() - 16.0) / 2.0;
+    paint_icon(p, r.shrink(pad.max(2.0)), icon, color);
+    resp
+}
+
 pub fn button(ui: &mut Ui, icon: Option<Icon>, text: &str, kind: Btn, enabled: bool) -> Response {
     let font = ui_font(13.5);
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, INK);
@@ -224,13 +272,11 @@ pub fn button(ui: &mut Ui, icon: Option<Icon>, text: &str, kind: Btn, enabled: b
     let (mut fill, stroke, mut fg) = match kind {
         Btn::Normal => (CARD, Stroke::new(1.0, BORDER), INK2),
         Btn::Primary => (ACCENT, Stroke::NONE, Color32::WHITE),
-        Btn::Ghost => (Color32::TRANSPARENT, Stroke::NONE, MUTED),
     };
     if hovered {
         fill = match kind {
             Btn::Normal => HOVER,
             Btn::Primary => Color32::from_rgb(0x4A, 0x5A, 0xE0),
-            Btn::Ghost => HOVER,
         };
     }
     if !enabled {
@@ -264,32 +310,6 @@ pub fn card(p: &egui::Painter, rect: Rect) {
     p.rect(rect, CornerRadius::same(10), CARD, Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
 }
 
-/// 卡片头部：“左/右”徽章 + 名称 + 路径。返回整个头部的点击响应。
-pub fn pane_header(ui: &mut Ui, rect: Rect, left: bool, name: &str, extra: Option<(&str, Color32)>, path: &str, id: &str) -> Response {
-    let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
-    let p = ui.painter_at(rect);
-    if resp.hovered() {
-        p.rect_filled(rect.shrink(1.0), CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }, Color32::from_rgb(0xFA, 0xFB, 0xFD));
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    let badge = Rect::from_min_size(pos2(rect.min.x + 14.0, rect.center().y - 14.0), vec2(28.0, 28.0));
-    let (bg, fg) = if left { (ACCENT_SOFT, ACCENT) } else { (TEAL_SOFT, TEAL) };
-    p.rect_filled(badge, CornerRadius::same(7), bg);
-    p.text(badge.center(), egui::Align2::CENTER_CENTER, if left { "左" } else { "右" }, ui_font(13.0), fg);
-    let tx = badge.max.x + 10.0;
-    let title = if name.is_empty() { "点这里选择，或把文件拖进来" } else { name };
-    let tcol = if name.is_empty() { FAINT } else { INK };
-    let r = p.text(pos2(tx, rect.center().y - 9.0), egui::Align2::LEFT_CENTER, title, bold_font(13.5), tcol);
-    if let Some((t, c)) = extra {
-        p.text(pos2(r.max.x + 6.0, rect.center().y - 9.0), egui::Align2::LEFT_CENTER, t, ui_font(12.5), c);
-    }
-    // 路径太长时截掉，给右边的按钮留位置
-    let clip = Rect::from_min_max(pos2(tx, rect.min.y), pos2(rect.max.x - 48.0, rect.max.y));
-    p.with_clip_rect(clip).text(pos2(tx, rect.center().y + 9.0), egui::Align2::LEFT_CENTER, path, ui_font(12.0), FAINT);
-    p.hline(rect.x_range(), rect.max.y, Stroke::new(1.0, LINE));
-    resp
-}
-
 /// 斜线填充（某一侧没有对应行时用）。
 pub fn hatch(p: &egui::Painter, rect: Rect) {
     let p = p.with_clip_rect(rect.intersect(p.clip_rect()));
@@ -302,18 +322,48 @@ pub fn hatch(p: &egui::Painter, rect: Rect) {
     }
 }
 
-/// 小圆角标签（文件夹中缝里的“不同 / → / ←”）。
-pub fn pill(p: &egui::Painter, center: Pos2, text: &str, bg: Color32, fg: Color32) {
-    let g = p.layout_no_wrap(text.to_owned(), ui_font(11.0), fg);
-    let r = Rect::from_center_size(center, vec2(g.size().x + 14.0, 18.0));
-    p.rect_filled(r, CornerRadius::same(9), bg);
-    p.galley(pos2(r.center().x - g.size().x / 2.0, r.center().y - g.size().y / 2.0), g, fg);
-}
-
 /// 软件标志：两个错开叠在一起的圆角方块。
 pub fn logo(p: &egui::Painter, at: Pos2) {
     let a = Rect::from_min_size(at + vec2(0.0, 1.0), vec2(12.0, 14.0));
     let b = Rect::from_min_size(at + vec2(8.0, 1.0), vec2(12.0, 14.0));
     p.rect_filled(a, CornerRadius::same(3), ACCENT);
     p.rect_filled(b, CornerRadius::same(3), TEAL_LOGO.gamma_multiply(0.85));
+}
+
+/// 拖放文件时 Windows 不给程序发鼠标移动消息，egui 记的鼠标位置是旧的。
+/// 这里直接问系统鼠标现在在哪，换算成窗口里的坐标。
+pub fn drop_cursor(ctx: &egui::Context) -> Option<Pos2> {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct Point {
+            x: i32,
+            y: i32,
+        }
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetCursorPos(p: *mut Point) -> i32;
+        }
+        let mut pt = Point { x: 0, y: 0 };
+        if unsafe { GetCursorPos(&mut pt) } == 0 {
+            return None;
+        }
+        let inner = ctx.input(|i| i.viewport().inner_rect)?;
+        let ppp = ctx.pixels_per_point();
+        Some(pos2(pt.x as f32 / ppp - inner.min.x, pt.y as f32 / ppp - inner.min.y))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = ctx;
+        None
+    }
+}
+
+/// 实心箭头（约 15×12），以 c 为中心。right 为真朝右，否则朝左。
+pub fn solid_arrow(p: &egui::Painter, c: Pos2, right: bool, color: Color32) {
+    let f = |x: f32, y: f32| pos2(if right { c.x + x } else { c.x - x }, c.y + y);
+    let shaft = [f(-7.0, -2.0), f(1.0, -2.0), f(1.0, 2.0), f(-7.0, 2.0)];
+    let head = [f(0.0, -6.0), f(7.5, 0.0), f(0.0, 6.0)];
+    p.add(egui::Shape::convex_polygon(shaft.to_vec(), color, Stroke::NONE));
+    p.add(egui::Shape::convex_polygon(head.to_vec(), color, Stroke::NONE));
 }

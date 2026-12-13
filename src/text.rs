@@ -1,4 +1,4 @@
-//! 文本对比：左右两张卡片并排，中间曲线连接对应差异，可以把差异复制到另一边。
+//! 文本对比：左右两栏并排，每处差异旁边有复制箭头；左侧缩略条，底部逐行对照。
 
 use crate::theme::*;
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, TextFormat, pos2, text::LayoutJob, vec2};
@@ -6,17 +6,27 @@ use similar::{Algorithm, DiffTag, capture_diff_slices_deadline};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const ROW_H: f32 = 22.0;
+/// 每栏最左边放复制箭头的那一列。
+const ARROW_W: f32 = 24.0;
 const NUM_W: f32 = 46.0;
 const GUTTER: f32 = 64.0;
-const HEADER_H: f32 = 52.0;
-const STATUS_H: f32 = 36.0;
+/// 卡片头部：路径栏 + 文件信息行。
+const HEADER_H: f32 = 72.0;
+/// 最左边缩略条的宽度和它与卡片的间距。
+const STRIP_W: f32 = 12.0;
+const STRIP_GAP: f32 = 8.0;
+/// 底部逐行对照。
+const DETAIL_H: f32 = 60.0;
+const STATUS_H: f32 = 34.0;
 
 #[derive(Default)]
 struct Side {
     path: String,
+    /// 路径框里正在编辑的文字，按回车才生效。
+    edit: String,
     lines: Vec<String>,
     eol: &'static str,
     trailing_nl: bool,
@@ -24,6 +34,8 @@ struct Side {
     /// 文件不是合法 UTF-8，显示时有替换字符，不允许保存。
     lossy: bool,
     dirty: bool,
+    size: u64,
+    mtime: Option<SystemTime>,
 }
 
 impl Side {
@@ -40,7 +52,14 @@ impl Side {
         self.lines = text.lines().map(str::to_owned).collect();
         self.lossy = lossy;
         self.dirty = false;
+        self.read_meta();
         Ok(())
+    }
+
+    fn read_meta(&mut self) {
+        let meta = std::fs::metadata(&self.path).ok();
+        self.size = meta.as_ref().map_or(0, |m| m.len());
+        self.mtime = meta.and_then(|m| m.modified().ok());
     }
 
     fn save(&mut self) -> Result<(), String> {
@@ -54,6 +73,7 @@ impl Side {
         }
         std::fs::write(&self.path, out).map_err(|e| format!("{}: {e}", self.path))?;
         self.dirty = false;
+        self.read_meta();
         Ok(())
     }
 
@@ -61,10 +81,17 @@ impl Side {
         Path::new(&self.path).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
     }
 
-    fn encoding_label(&self) -> String {
-        let enc = if self.lossy { "非 UTF-8" } else if self.bom { "UTF-8 BOM" } else { "UTF-8" };
-        let eol = if self.eol == "\r\n" { "CRLF" } else { "LF" };
-        format!("{enc} · {eol}")
+    /// 文件信息行：修改时间、大小、编码、换行符。
+    fn info(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        if let Some(t) = self.mtime {
+            let dt: chrono::DateTime<chrono::Local> = t.into();
+            v.push(dt.format("%Y-%m-%d %H:%M:%S").to_string());
+        }
+        v.push(format!("{} bytes", group_digits(self.size)));
+        v.push(if self.lossy { "Non-UTF-8" } else if self.bom { "UTF-8 BOM" } else { "UTF-8" }.to_string());
+        v.push(if self.eol == "\r\n" { "CRLF" } else { "LF" }.to_string());
+        v
     }
 }
 
@@ -76,26 +103,37 @@ enum Kind {
     Replace,
 }
 
+/// 显示的范围：全部、只看差异、只看相同。
+#[derive(Clone, Copy, PartialEq, Default)]
+enum Mode {
+    #[default]
+    All,
+    Diffs,
+    Same,
+}
+
 struct Row {
     left: Option<usize>,
     right: Option<usize>,
     kind: Kind,
     /// 这一行属于哪块差异。
     hunk: Option<usize>,
+    /// 大于 0 表示这是一条折叠线，代表被藏起来的这么多行。
+    fold: usize,
 }
 
 struct Hunk {
     old: Range<usize>,
     new: Range<usize>,
     kind: Kind,
-    /// 这块差异在 rows 里占的行。
+    /// 这块差异在 rows 里占的行。被折叠时指向那条折叠线。
     rows: Range<usize>,
+    shown: bool,
 }
 
 enum Action {
     ToRight(usize),
     ToLeft(usize),
-    Select(usize),
 }
 
 #[derive(Default)]
@@ -108,11 +146,16 @@ pub struct TextCompare {
     message: Option<String>,
     /// 当前选中的差异块。
     current: Option<usize>,
+    /// 当前光标所在的行（rows 下标），底部逐行对照显示这一行。
+    cursor: Option<usize>,
     /// 下一帧要滚动到的行。
     scroll_to: Option<usize>,
-    only_diff: bool,
+    mode: Mode,
     /// 对比超时，结果可能不是最精确的。
     timed_out: bool,
+    load_time: Duration,
+    /// 上一帧滚动区域显示的范围（按行算），给缩略条画视窗框。
+    view: (f32, f32),
 }
 
 impl TextCompare {
@@ -128,6 +171,9 @@ impl TextCompare {
     }
 
     pub fn load(&mut self) {
+        let t0 = Instant::now();
+        self.left.edit = self.left.path.clone();
+        self.right.edit = self.right.path.clone();
         self.loaded = false;
         self.message = None;
         if self.left.path.is_empty() || self.right.path.is_empty() {
@@ -138,12 +184,14 @@ impl TextCompare {
             return;
         }
         if self.left.lossy || self.right.lossy {
-            self.message = Some("有文件不是 UTF-8 编码，只能查看，不能保存".into());
+            self.message = Some("A file is not UTF-8: view only, saving is disabled".into());
         }
         self.loaded = true;
         self.current = None;
+        self.cursor = None;
         self.recompute();
         self.goto(0);
+        self.load_time = t0.elapsed();
     }
 
     /// 重新对比。每行先换成一个数字编号再比，比直接比字符串快很多；最多算 2 秒。
@@ -172,30 +220,46 @@ impl TextCompare {
                 DiffTag::Insert => Kind::Insert,
                 DiffTag::Replace => Kind::Replace,
             };
-            if kind == Kind::Equal && self.only_diff {
+            let n = old.len().max(new.len());
+            let shown = match self.mode {
+                Mode::All => true,
+                Mode::Diffs => kind != Kind::Equal,
+                Mode::Same => kind == Kind::Equal,
+            };
+            if !shown {
+                // 不显示的行合成一条折叠线
+                match self.rows.last_mut() {
+                    Some(r) if r.fold > 0 => r.fold += n,
+                    _ => self.rows.push(Row { left: None, right: None, kind, hunk: None, fold: n }),
+                }
+                if kind != Kind::Equal {
+                    let at = self.rows.len() - 1;
+                    self.hunks.push(Hunk { old, new, kind, rows: at..at + 1, shown: false });
+                }
                 continue;
             }
             let start = self.rows.len();
-            let n = old.len().max(new.len());
             let hunk = (kind != Kind::Equal).then_some(self.hunks.len());
             for i in 0..n {
                 let l = (i < old.len()).then(|| old.start + i);
                 let r = (i < new.len()).then(|| new.start + i);
-                self.rows.push(Row { left: l, right: r, kind, hunk });
+                self.rows.push(Row { left: l, right: r, kind, hunk, fold: 0 });
             }
             if hunk.is_some() {
-                self.hunks.push(Hunk { old, new, kind, rows: start..self.rows.len() });
+                self.hunks.push(Hunk { old, new, kind, rows: start..self.rows.len(), shown: true });
             }
         }
         if let Some(c) = self.current {
             self.current = if self.hunks.is_empty() { None } else { Some(c.min(self.hunks.len() - 1)) };
         }
+        self.cursor = self.cursor.filter(|&c| c < self.rows.len());
     }
 
     /// 选中第 h 块差异并滚动过去。
     fn goto(&mut self, h: usize) {
         if let Some(hk) = self.hunks.get(h) {
             self.current = Some(h);
+            self.cursor = Some(hk.rows.start);
             self.scroll_to = Some(hk.rows.start);
         }
     }
@@ -214,20 +278,26 @@ impl TextCompare {
                 self.left.lines.splice(old.clone(), src);
                 self.left.dirty = true;
             }
-            Action::Select(h) => {
-                self.current = Some(h);
-                return;
-            }
         }
         self.recompute();
     }
 
-    fn save_all(&mut self) {
-        for side in [&mut self.left, &mut self.right] {
-            if side.dirty && !side.lossy {
-                if let Err(e) = side.save() {
-                    self.message = Some(e);
-                }
+    fn save_side(&mut self, left: bool) {
+        let side = if left { &mut self.left } else { &mut self.right };
+        if side.dirty && !side.lossy {
+            if let Err(e) = side.save() {
+                self.message = Some(e);
+            }
+        }
+    }
+
+    fn set_mode(&mut self, m: Mode) {
+        if self.mode != m {
+            self.mode = m;
+            self.cursor = None;
+            self.recompute();
+            if let Some(c) = self.current {
+                self.goto(c);
             }
         }
     }
@@ -236,11 +306,13 @@ impl TextCompare {
         self.toolbar(ui);
         ui.add_space(6.0);
         let full = ui.available_rect_before_wrap();
-        let panes = Rect::from_min_max(full.min, pos2(full.max.x, full.max.y - STATUS_H));
-        let status = Rect::from_min_max(pos2(full.min.x, panes.max.y), full.max);
+        let status = Rect::from_min_max(pos2(full.min.x, full.max.y - STATUS_H), full.max);
+        let detail = Rect::from_min_max(pos2(full.min.x, status.min.y - DETAIL_H), pos2(full.max.x, status.min.y));
+        let panes = Rect::from_min_max(full.min, pos2(full.max.x, detail.min.y - 8.0));
         ui.allocate_rect(full, Sense::hover());
         self.handle_drop(ui, panes);
         self.panes(ui, panes);
+        self.detail(ui, detail);
         self.status_bar(ui, status);
     }
 
@@ -258,43 +330,42 @@ impl TextCompare {
             _ => None,
         };
         ui.horizontal(|ui| {
-            if button(ui, Some(Icon::Up), "上一处", Btn::Normal, prev.is_some()).clicked() {
+            for (m, icon, label) in [(Mode::All, Icon::Text, "All"), (Mode::Diffs, Icon::Filter, "Diffs"), (Mode::Same, Icon::Equal, "Same")] {
+                if tool_button(ui, icon, label, self.mode == m, self.loaded).clicked() {
+                    self.set_mode(m);
+                }
+            }
+            separator(ui);
+            if tool_button(ui, Icon::Up, "Prev", false, prev.is_some()).clicked() {
                 self.goto(prev.unwrap());
             }
-            if button(ui, Some(Icon::Down), "下一处", Btn::Normal, next.is_some()).clicked() {
+            if tool_button(ui, Icon::Down, "Next", false, next.is_some()).clicked() {
                 self.goto(next.unwrap());
             }
-            ui.add_space(8.0);
             let counter = match (self.loaded, n, cur) {
                 (false, ..) => String::new(),
-                (true, 0, _) => "内容相同".into(),
-                (true, n, Some(c)) => format!("第 {} / {n} 处", c + 1),
-                (true, n, None) => format!("共 {n} 处"),
+                (true, 0, _) => "Identical".into(),
+                (true, n, Some(c)) => format!("{} / {n}", c + 1),
+                (true, n, None) => format!("{n} diffs"),
             };
+            ui.add_space(4.0);
             ui.colored_label(MUTED, counter);
-            ui.add_space(8.0);
+            ui.add_space(4.0);
             separator(ui);
-            if button(ui, Some(Icon::ToRight), "复制到右边", Btn::Normal, cur.is_some()).clicked() {
+            if tool_button(ui, Icon::ToRight, "Copy Right", false, cur.is_some()).clicked() {
                 self.apply(Action::ToRight(cur.unwrap()));
             }
-            if button(ui, Some(Icon::ToLeft), "复制到左边", Btn::Normal, cur.is_some()).clicked() {
+            if tool_button(ui, Icon::ToLeft, "Copy Left", false, cur.is_some()).clicked() {
                 self.apply(Action::ToLeft(cur.unwrap()));
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let can_save = (self.left.dirty && !self.left.lossy) || (self.right.dirty && !self.right.lossy);
-                if button(ui, Some(Icon::Save), "保存", Btn::Primary, can_save).clicked() {
-                    self.save_all();
-                }
-                if button(ui, Some(Icon::Refresh), "刷新", Btn::Ghost, true).clicked() {
-                    self.load();
-                }
-                let k = if self.only_diff { Btn::Normal } else { Btn::Ghost };
-                if button(ui, Some(Icon::Filter), "只看差异", k, self.loaded).clicked() {
-                    self.only_diff = !self.only_diff;
-                    self.recompute();
-                    self.goto(self.current.unwrap_or(0));
-                }
-            });
+            separator(ui);
+            if tool_button(ui, Icon::Swap, "Swap", false, true).clicked() {
+                std::mem::swap(&mut self.left, &mut self.right);
+                self.recompute();
+            }
+            if tool_button(ui, Icon::Refresh, "Reload", false, true).clicked() {
+                self.load();
+            }
         });
     }
 
@@ -305,7 +376,13 @@ impl TextCompare {
         match paths.as_slice() {
             [a, b, ..] => self.set_paths(a, b),
             [a] => {
-                let left = pos.is_none_or(|p| p.x < panes.center().x);
+                // 看松开鼠标时在哪一边；拿不到位置时先填空着的一边
+                let left = match drop_cursor(ui.ctx()) {
+                    Some(p) => p.x < panes.center().x,
+                    None if self.left.path.is_empty() => true,
+                    None if self.right.path.is_empty() => false,
+                    None => pos.is_none_or(|p| p.x < panes.center().x),
+                };
                 let s = a.display().to_string();
                 if left { self.left.path = s } else { self.right.path = s }
             }
@@ -315,9 +392,10 @@ impl TextCompare {
     }
 
     fn panes(&mut self, ui: &mut egui::Ui, panes: Rect) {
-        let half = (panes.width() - GUTTER) / 2.0;
-        let lcard = Rect::from_min_size(panes.min, vec2(half, panes.height()));
-        let rcard = Rect::from_min_size(pos2(lcard.max.x + GUTTER, panes.min.y), vec2(half, panes.height()));
+        let cards = Rect::from_min_max(pos2(panes.min.x + STRIP_W + STRIP_GAP, panes.min.y), panes.max);
+        let half = (cards.width() - GUTTER) / 2.0;
+        let lcard = Rect::from_min_size(cards.min, vec2(half, cards.height()));
+        let rcard = Rect::from_min_size(pos2(lcard.max.x + GUTTER, cards.min.y), vec2(half, cards.height()));
         let p = ui.painter().clone();
         card(&p, lcard);
         card(&p, rcard);
@@ -327,49 +405,123 @@ impl TextCompare {
             }
         }
 
-        // 卡片头部：点击选文件；左边有“交换左右”按钮
+        // 卡片头部：路径框 + 打开 + 保存，下面一行文件信息
+        let mut reload = false;
         let mut pick = None;
+        let mut save = None;
         for (card_r, left) in [(lcard, true), (rcard, false)] {
-            let side = if left { &self.left } else { &self.right };
-            let head = Rect::from_min_size(card_r.min, vec2(card_r.width(), HEADER_H));
-            let extra = side.dirty.then_some(("· 已修改", DIFF_FG));
-            if pane_header(ui, head, left, &side.file_name(), extra, &side.path, if left { "lh" } else { "rh" }).clicked() {
+            let side = if left { &mut self.left } else { &mut self.right };
+            let x0 = card_r.min.x + 10.0;
+            let x1 = card_r.max.x - 10.0;
+            let y0 = card_r.min.y + 10.0;
+            let save_r = Rect::from_min_size(pos2(x1 - 28.0, y0), vec2(28.0, 28.0));
+            let open_r = save_r.translate(vec2(-30.0, 0.0));
+            let path_r = Rect::from_min_max(pos2(x0, y0), pos2(open_r.min.x - 6.0, y0 + 28.0));
+            let edit = egui::TextEdit::singleline(&mut side.edit)
+                .font(ui_font(12.5))
+                .hint_text("Type a path and press Enter, or click the folder icon")
+                .margin(vec2(8.0, 6.0));
+            p.rect_filled(path_r, CornerRadius::same(6), BG);
+            p.rect_stroke(path_r, CornerRadius::same(6), Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+            let resp = ui.put(path_r, edit.frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 6))));
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                side.path = side.edit.trim().trim_matches('"').to_string();
+                reload = true;
+            }
+            if icon_button(ui, &p, open_r, Icon::Folder, FAINT, true, ("open", left), "Open file").clicked() {
                 pick = Some(left);
             }
+            let can = side.dirty && !side.lossy;
+            let tip = if side.lossy { "Not UTF-8, cannot save" } else if can { "Save this file" } else { "No changes" };
+            let color = if can { ACCENT } else { Color32::from_rgb(0xC8, 0xD0, 0xDB) };
+            if icon_button(ui, &p, save_r, Icon::Save, color, can, ("save", left), tip).clicked() {
+                save = Some(left);
+            }
+            // 文件信息行
+            let y = y0 + 28.0 + 15.0;
+            let mut x = x0 + 2.0;
+            if !side.path.is_empty() && side.mtime.is_some() {
+                for item in side.info() {
+                    let r = p.text(pos2(x, y), egui::Align2::LEFT_CENTER, item, ui_font(12.0), MUTED);
+                    x = r.max.x + 16.0;
+                }
+            }
+            if side.dirty {
+                p.text(pos2(x, y), egui::Align2::LEFT_CENTER, "Modified", ui_font(12.0), DIFF_FG);
+            }
+            p.hline(card_r.x_range(), card_r.min.y + HEADER_H, Stroke::new(1.0, LINE));
         }
-        let swap_r = Rect::from_center_size(pos2(lcard.max.x - 24.0, lcard.min.y + HEADER_H / 2.0), vec2(26.0, 26.0));
-        let swap = ui.interact(swap_r, ui.scope_id().with("swap"), Sense::click()).on_hover_text("交换左右");
-        if swap.hovered() {
-            p.rect_filled(swap_r, CornerRadius::same(6), HOVER);
+        if let Some(left) = save {
+            self.save_side(left);
         }
-        paint_icon(&p, swap_r.shrink(5.0), Icon::Swap, FAINT);
-        if swap.clicked() {
-            std::mem::swap(&mut self.left, &mut self.right);
-            self.recompute();
-        } else if let Some(left) = pick {
+        if let Some(left) = pick {
             if let Some(f) = rfd::FileDialog::new().pick_file() {
                 let s = f.display().to_string();
                 if left { self.left.path = s } else { self.right.path = s }
-                self.load();
+                reload = true;
             }
         }
+        if reload {
+            self.load();
+        }
 
-        let body_top = panes.min.y + HEADER_H + 1.0;
-        let body = Rect::from_min_max(pos2(lcard.min.x + 1.0, body_top), pos2(rcard.max.x - 1.0, panes.max.y - 6.0));
+        let body_top = cards.min.y + HEADER_H + 1.0;
+        let body = Rect::from_min_max(pos2(lcard.min.x + 1.0, body_top), pos2(rcard.max.x - 1.0, cards.max.y - 6.0));
+        let strip = Rect::from_min_max(pos2(panes.min.x, body_top), pos2(panes.min.x + STRIP_W, cards.max.y - 6.0));
         if !self.loaded {
             for r in [lcard, rcard] {
                 let c = pos2(r.center().x, body_top + 80.0);
-                p.text(c, egui::Align2::CENTER_CENTER, "点上方标题选择文件，或把文件拖到这里", ui_font(13.5), FAINT);
+                p.text(c, egui::Align2::CENTER_CENTER, "Choose files above, or drop files here", ui_font(13.5), FAINT);
             }
             return;
         }
+        self.overview(ui, strip);
         if let Some(a) = self.diff_view(ui, body, half - 1.0) {
             self.apply(a);
         }
     }
 
+    /// 最左边的缩略条：按位置标出每处差异，点一下跳过去。
+    fn overview(&mut self, ui: &mut egui::Ui, strip: Rect) {
+        let p = ui.painter();
+        p.rect_filled(strip, CornerRadius::same(4), CARD);
+        p.rect_stroke(strip, CornerRadius::same(4), Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+        let total = self.rows.len().max(1) as f32;
+        let inner = strip.shrink2(vec2(2.0, 3.0));
+        let y_of = |row: f32| inner.min.y + inner.height() * row / total;
+        for (h, hk) in self.hunks.iter().enumerate() {
+            let color = match hk.kind {
+                Kind::Delete => DEL_S,
+                Kind::Insert => INS_S,
+                _ => WORD_FG,
+            };
+            let (a, b) = (y_of(hk.rows.start as f32), y_of(hk.rows.end as f32));
+            let r = Rect::from_min_max(pos2(inner.min.x, a), pos2(inner.max.x, b.max(a + 2.0)));
+            p.rect_filled(r, 0.0, if Some(h) == self.current { ACCENT } else { color });
+        }
+        // 当前能看到的范围
+        let (first, count) = self.view;
+        if count > 0.0 {
+            let r = Rect::from_min_max(pos2(strip.min.x, y_of(first)), pos2(strip.max.x, y_of(first + count).min(strip.max.y)));
+            p.rect_stroke(r, CornerRadius::same(2), Stroke::new(1.5, MUTED), egui::StrokeKind::Inside);
+        }
+        let resp = ui.interact(strip, ui.scope_id().with("overview"), Sense::click_and_drag()).on_hover_text("Click to jump here");
+        if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged()) {
+            let row = (((pos.y - inner.min.y) / inner.height()).clamp(0.0, 1.0) * total) as usize;
+            // 让点中的位置落在可见区域中间
+            let half = (count / 2.0) as usize;
+            self.scroll_to = Some(row.saturating_sub(half) + 3);
+            if resp.clicked() {
+                if let Some(h) = self.hunks.iter().position(|hk| hk.rows.end > row) {
+                    self.current = Some(h);
+                }
+            }
+        }
+    }
+
     fn diff_view(&mut self, ui: &mut egui::Ui, body: Rect, half: f32) -> Option<Action> {
         let mut action = None;
+        let mut clicked_row = None;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body));
         let mut area = egui::ScrollArea::vertical().auto_shrink(false);
         if let Some(r) = self.scroll_to.take() {
@@ -378,16 +530,26 @@ impl TextCompare {
         }
         let font = mono_font(13.0);
         child.spacing_mut().item_spacing.y = 0.0;
-        area.show_rows(&mut child, ROW_H, self.rows.len(), |ui, range| {
+        let out = area.show_rows(&mut child, ROW_H, self.rows.len(), |ui, range| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let w = ui.available_width();
             let half = half.min((w - GUTTER) / 2.0);
             let mut base_y = None;
             for (idx, row) in self.rows[range.clone()].iter().enumerate() {
+                let i = range.start + idx;
                 let (rect, resp) = ui.allocate_exact_size(vec2(w, ROW_H), Sense::click());
-                base_y.get_or_insert(rect.min.y - (range.start + idx) as f32 * ROW_H);
+                base_y.get_or_insert(rect.min.y - i as f32 * ROW_H);
+                if row.fold > 0 {
+                    paint_fold(ui, rect, row);
+                    continue;
+                }
                 let lr = Rect::from_min_size(rect.min, vec2(half, ROW_H));
                 let rr = Rect::from_min_size(pos2(rect.min.x + half + GUTTER, rect.min.y), vec2(half, ROW_H));
+                if Some(i) == self.cursor {
+                    for r in [lr, rr] {
+                        ui.painter().rect_filled(r, 0.0, HOVER);
+                    }
+                }
                 let (lj, rj) = self.row_jobs(row, &font);
                 paint_line(ui, lr, row.kind, true, row.left, lj);
                 paint_line(ui, rr, row.kind, false, row.right, rj);
@@ -396,8 +558,21 @@ impl TextCompare {
                         ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(3.0, ROW_H)), 0.0, ACCENT);
                     }
                 }
-                if let (true, Some(h)) = (resp.clicked(), row.hunk) {
-                    action = Some(Action::Select(h));
+                if resp.clicked() {
+                    clicked_row = Some(i);
+                }
+                // 每处差异的第一行，两边各放一个复制箭头：左边 → 复制到右边，右边 ← 复制到左边
+                if let Some(h) = row.hunk.filter(|&h| self.hunks[h].rows.start == i) {
+                    let color = if Some(h) == self.current { ACCENT } else { MUTED };
+                    let la = Rect::from_center_size(pos2(lr.min.x + ARROW_W / 2.0 + 1.0, lr.center().y), vec2(20.0, 20.0));
+                    let ra = Rect::from_center_size(pos2(rr.min.x + ARROW_W / 2.0 + 1.0, rr.center().y), vec2(20.0, 20.0));
+                    let p = ui.painter().clone();
+                    if arrow_button(ui, &p, la, true, color, ("cpr", h), "Copy this block to the right").clicked() {
+                        action = Some(Action::ToRight(h));
+                    }
+                    if arrow_button(ui, &p, ra, false, color, ("cpl", h), "Copy this block to the left").clicked() {
+                        action = Some(Action::ToLeft(h));
+                    }
                 }
             }
             // 中缝：曲线把左右对应的差异块连起来
@@ -405,8 +580,8 @@ impl TextCompare {
                 let gx = ui.min_rect().min.x + half;
                 let clip = Rect::from_x_y_ranges(gx..=gx + GUTTER, ui.clip_rect().y_range());
                 let p = ui.painter().with_clip_rect(clip);
-                for (h, hk) in self.hunks.iter().enumerate() {
-                    if hk.rows.end < range.start || hk.rows.start > range.end {
+                for hk in &self.hunks {
+                    if !hk.shown || hk.rows.end < range.start || hk.rows.start > range.end {
                         continue;
                     }
                     let y = |row: usize| base + row as f32 * ROW_H;
@@ -418,28 +593,43 @@ impl TextCompare {
                         _ => (CHG, CHG_S),
                     };
                     connector(&p, gx, GUTTER, (l0, l1), (r0, r1), fill, stroke);
-                    if Some(h) == self.current {
-                        // 当前差异块：中缝放两个小按钮
-                        let cy = (l0.min(r0) + l1.max(r1)) / 2.0;
-                        for (dx, icon, act) in [(-11.0, Icon::ToRight, 0), (11.0, Icon::ToLeft, 1)] {
-                            let br = Rect::from_center_size(pos2(gx + GUTTER / 2.0 + dx, cy), vec2(20.0, 20.0));
-                            let resp = ui.interact(br, ui.scope_id().with(("cp", act)), Sense::click());
-                            let tip = if act == 0 { "用左边这块替换右边" } else { "用右边这块替换左边" };
-                            let resp = resp.on_hover_text(tip);
-                            p.circle(br.center(), 10.0, if resp.hovered() { ACCENT } else { CARD }, Stroke::new(1.0, ACCENT));
-                            paint_icon(&p, br.shrink(4.0), icon, if resp.hovered() { CARD } else { ACCENT });
-                            if resp.clicked() {
-                                action = Some(if act == 0 { Action::ToRight(h) } else { Action::ToLeft(h) });
-                            }
-                        }
-                    }
                 }
             }
         });
+        self.view = (out.state.clamped_offset().y / ROW_H, out.inner_rect.height() / ROW_H);
+        if let Some(i) = clicked_row {
+            self.cursor = Some(i);
+            if let Some(h) = self.rows[i].hunk {
+                self.current = Some(h);
+            }
+        }
         action
     }
 
-    /// 生成左右两边这一行要画的文字。修改过的行再逐字对比一次，把变化的字加底色。
+    /// 底部逐行对照：把光标所在行的左右两个版本上下摆在一起。
+    fn detail(&self, ui: &egui::Ui, rect: Rect) {
+        let p = ui.painter();
+        card(p, rect);
+        let font = mono_font(13.0);
+        let row = self.cursor.and_then(|c| self.rows.get(c)).filter(|r| r.fold == 0);
+        let (lj, rj) = match row {
+            Some(r) => self.row_jobs(r, &font),
+            None => (LayoutJob::default(), LayoutJob::default()),
+        };
+        let line_h = (rect.height() - 8.0) / 2.0;
+        for (k, (label, num, job)) in [("L", row.and_then(|r| r.left), lj), ("R", row.and_then(|r| r.right), rj)].into_iter().enumerate() {
+            let r = Rect::from_min_size(pos2(rect.min.x, rect.min.y + 4.0 + k as f32 * line_h), vec2(rect.width(), line_h));
+            let pc = p.with_clip_rect(r.shrink2(vec2(1.0, 0.0)));
+            pc.text(pos2(r.min.x + 14.0, r.center().y), egui::Align2::LEFT_CENTER, label, ui_font(12.0), FAINT);
+            let n = num.map(|n| (n + 1).to_string()).unwrap_or_default();
+            pc.text(pos2(r.min.x + 30.0 + NUM_W - 10.0, r.center().y), egui::Align2::RIGHT_CENTER, n, mono_font(12.0), LINENO);
+            let g = pc.layout_job(job);
+            pc.galley(pos2(r.min.x + 30.0 + NUM_W + 4.0, r.center().y - g.size().y / 2.0), g, INK);
+        }
+        p.hline(rect.shrink2(vec2(10.0, 0.0)).x_range(), rect.min.y + 4.0 + line_h, Stroke::new(1.0, LINE));
+    }
+
+    /// 生成左右两边这一行要画的文字。修改过的行再按词对比一次，把变化的词标红。
     fn row_jobs(&self, row: &Row, font: &egui::FontId) -> (LayoutJob, LayoutJob) {
         let l = row.left.map(|i| self.left.lines[i].as_str()).unwrap_or("");
         let r = row.right.map(|i| self.right.lines[i].as_str()).unwrap_or("");
@@ -456,7 +646,7 @@ impl TextCompare {
                 let fmt = if tag == DiffTag::Equal {
                     plain.clone()
                 } else {
-                    TextFormat { background: CHG_S, ..plain.clone() }
+                    TextFormat { color: WORD_FG, ..plain.clone() }
                 };
                 if !old.is_empty() {
                     lj.append(&expand_tabs(&lt[old].concat()), 0.0, fmt.clone());
@@ -483,17 +673,47 @@ impl TextCompare {
         if !self.loaded {
             return;
         }
+        let total = if self.hunks.is_empty() { "Identical".to_string() } else { format!("{} difference section(s)", self.hunks.len()) };
+        let r = p.text(pos2(x, y), egui::Align2::LEFT_CENTER, total, ui_font(12.0), INK2);
+        x = r.max.x + 18.0;
         let count = |k: Kind| self.hunks.iter().filter(|h| h.kind == k).count();
-        for (label, color, k) in [("修改", CHG_S, Kind::Replace), ("删除", DEL_S, Kind::Delete), ("新增", INS_S, Kind::Insert)] {
+        for (label, color, k) in [("Changed", CHG_S, Kind::Replace), ("Deleted", DEL_S, Kind::Delete), ("Added", INS_S, Kind::Insert)] {
             p.rect_filled(Rect::from_center_size(pos2(x + 4.0, y), vec2(8.0, 8.0)), CornerRadius::same(2), color);
             let r = p.text(pos2(x + 14.0, y), egui::Align2::LEFT_CENTER, format!("{label} {}", count(k)), ui_font(12.0), MUTED);
             x = r.max.x + 18.0;
         }
         if self.timed_out {
-            p.text(pos2(x, y), egui::Align2::LEFT_CENTER, "文件很大，对比用了简化算法", ui_font(12.0), DIFF_FG);
+            p.text(pos2(x, y), egui::Align2::LEFT_CENTER, "Large file: used a faster, less exact diff", ui_font(12.0), DIFF_FG);
         }
-        p.text(pos2(rect.max.x - 4.0, y), egui::Align2::RIGHT_CENTER, self.right.encoding_label(), ui_font(12.0), MUTED);
+        let t = format!("Load time: {:.2} s", self.load_time.as_secs_f32());
+        p.text(pos2(rect.max.x - 4.0, y), egui::Align2::RIGHT_CENTER, t, ui_font(12.0), MUTED);
     }
+}
+
+/// 实心的复制箭头，比线条图标醒目，一眼看出朝哪边。
+fn arrow_button(ui: &egui::Ui, p: &egui::Painter, r: Rect, right: bool, color: Color32, id: impl std::hash::Hash + std::fmt::Debug, tip: &str) -> egui::Response {
+    let resp = ui.interact(r, ui.scope_id().with(id), Sense::click()).on_hover_text(tip);
+    let color = if resp.hovered() {
+        p.rect_filled(r, CornerRadius::same(5), HOVER);
+        ACCENT
+    } else {
+        color
+    };
+    solid_arrow(p, r.center(), right, color);
+    resp
+}
+
+/// 折叠线：横跨两栏，中间写藏了多少行。
+fn paint_fold(ui: &egui::Ui, rect: Rect, row: &Row) {
+    let p = ui.painter_at(rect);
+    let y = rect.center().y;
+    let label = if row.kind == Kind::Equal { format!("{} identical lines", row.fold) } else { format!("{} different lines", row.fold) };
+    let g = p.layout_no_wrap(label, ui_font(11.5), FAINT);
+    let c = rect.center().x;
+    let gap = g.size().x / 2.0 + 10.0;
+    p.hline(rect.min.x + 8.0..=c - gap, y, Stroke::new(1.0, BORDER));
+    p.hline(c + gap..=rect.max.x - 8.0, y, Stroke::new(1.0, BORDER));
+    p.galley(pos2(c - g.size().x / 2.0, y - g.size().y / 2.0), g, FAINT);
 }
 
 /// 把一行切成词：连续的英文字母/数字/下划线算一个词，其他每个字符单独算。
@@ -524,7 +744,20 @@ fn expand_tabs(s: &str) -> String {
     s.replace('\t', "    ")
 }
 
-/// 画一侧的一行：底色、行号、文字。这一侧没有对应行时画斜线。
+/// 12345678 → "12,345,678"
+fn group_digits(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// 画一侧的一行：底色、行号、文字。这一侧没有对应行时画斜线。最左边留出放箭头的一列。
 fn paint_line(ui: &egui::Ui, rect: Rect, kind: Kind, left: bool, line: Option<usize>, job: LayoutJob) {
     let p = ui.painter_at(rect);
     let Some(i) = line else {
@@ -541,9 +774,10 @@ fn paint_line(ui: &egui::Ui, rect: Rect, kind: Kind, left: bool, line: Option<us
         }
     };
     p.rect_filled(rect, 0.0, bg);
-    p.text(pos2(rect.min.x + NUM_W - 10.0, rect.center().y), egui::Align2::RIGHT_CENTER, (i + 1).to_string(), mono_font(12.0), LINENO);
+    let x = rect.min.x + ARROW_W;
+    p.text(pos2(x + NUM_W - 10.0, rect.center().y), egui::Align2::RIGHT_CENTER, (i + 1).to_string(), mono_font(12.0), LINENO);
     let g = p.layout_job(job);
-    p.galley(pos2(rect.min.x + NUM_W + 4.0, rect.center().y - g.size().y / 2.0), g, INK);
+    p.galley(pos2(x + NUM_W + 4.0, rect.center().y - g.size().y / 2.0), g, INK);
 }
 
 /// 中缝里的连接带：左边 l0..l1 连到右边 r0..r1，上下两条 S 形曲线。
@@ -592,5 +826,26 @@ mod tests {
         assert!(t.hunks.is_empty());
         t.left.save().unwrap();
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "1\r\n2\r\n3\r\n4\r\n");
+    }
+
+    #[test]
+    fn folds_hidden_lines() {
+        let dir = std::env::temp_dir().join("diffy_fold");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        std::fs::write(&a, "1\n2\n3\n4\n5\n").unwrap();
+        std::fs::write(&b, "1\n2\nX\n4\n5\n").unwrap();
+        let mut t = TextCompare::default();
+        t.set_paths(&a, &b);
+        t.load();
+        t.set_mode(Mode::Diffs);
+        // 折叠线(2 行相同) + 差异行 + 折叠线(2 行相同)
+        assert_eq!(t.rows.len(), 3);
+        assert_eq!((t.rows[0].fold, t.rows[2].fold), (2, 2));
+        t.set_mode(Mode::Same);
+        // 2 行 + 折叠线(1 行不同) + 2 行
+        assert_eq!(t.rows.len(), 5);
+        assert_eq!(t.rows[2].fold, 1);
+        assert_eq!(group_digits(17576), "17,576");
     }
 }

@@ -16,8 +16,8 @@ enum Tab {
 impl Tab {
     fn title(&self) -> String {
         match self {
-            Tab::Text(t) => t.title().unwrap_or_else(|| "新文本对比".into()),
-            Tab::Folder(f) => f.title().unwrap_or_else(|| "新文件夹对比".into()),
+            Tab::Text(t) => t.title().unwrap_or_else(|| "New Text Compare".into()),
+            Tab::Folder(f) => f.title().unwrap_or_else(|| "New Folder Compare".into()),
         }
     }
 }
@@ -25,8 +25,6 @@ impl Tab {
 struct DiffyApp {
     tabs: Vec<Tab>,
     active: usize,
-    /// 点了“+”之后显示新建菜单。
-    new_menu: bool,
 }
 
 impl DiffyApp {
@@ -35,13 +33,14 @@ impl DiffyApp {
             [a, b] if a.is_dir() && b.is_dir() => {
                 let mut f = folder::FolderCompare::default();
                 f.set_paths(a, b);
-                f.compare();
+                f.open();
                 Tab::Folder(f)
             }
             [a, b] => Tab::Text(text_tab(a, b)),
-            _ => Tab::Text(text::TextCompare::default()),
+            // 主要用途是文件夹对比：默认打开文件夹对比；文本对比从文件夹里选中文件再打开
+            _ => Tab::Folder(folder::FolderCompare::default()),
         };
-        Self { tabs: vec![tab], active: 0, new_menu: false }
+        Self { tabs: vec![tab], active: 0 }
     }
 
     fn tab_bar(&mut self, ui: &mut egui::Ui) {
@@ -83,32 +82,16 @@ impl DiffyApp {
             }
             x += w + 4.0;
         }
-        // “+” 新建
+        // “+” 新建一个文件夹对比
         let pr = Rect::from_min_size(pos2(x + 2.0, bar.center().y - 14.0), vec2(28.0, 28.0));
-        let presp = ui.interact(pr, ui.scope_id().with("plus"), Sense::click());
-        if presp.hovered() || self.new_menu {
+        let presp = ui.interact(pr, ui.scope_id().with("plus"), Sense::click()).on_hover_text("New Folder Compare");
+        if presp.hovered() {
             p.rect_filled(pr, CornerRadius::same(8), HOVER);
         }
         paint_icon(&p, pr.shrink(7.0), Icon::Plus, FAINT);
         if presp.clicked() {
-            self.new_menu = !self.new_menu;
-        }
-        if self.new_menu {
-            let mut child = ui.new_child(
-                egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(pr.max.x + 6.0, bar.min.y + 6.0), vec2(400.0, 32.0))),
-            );
-            child.horizontal(|ui| {
-                if button(ui, Some(Icon::Text), "文本对比", Btn::Normal, true).clicked() {
-                    self.tabs.push(Tab::Text(text::TextCompare::default()));
-                    self.active = self.tabs.len() - 1;
-                    self.new_menu = false;
-                }
-                if button(ui, Some(Icon::Folder), "文件夹对比", Btn::Normal, true).clicked() {
-                    self.tabs.push(Tab::Folder(folder::FolderCompare::default()));
-                    self.active = self.tabs.len() - 1;
-                    self.new_menu = false;
-                }
-            });
+            self.tabs.push(Tab::Folder(folder::FolderCompare::default()));
+            self.active = self.tabs.len() - 1;
         }
         if let Some(i) = close {
             self.tabs.remove(i);
@@ -151,7 +134,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("Diffy")
             .with_inner_size([1320.0, 820.0])
-            .with_min_inner_size([900.0, 500.0]),
+            .with_min_inner_size([1060.0, 560.0]),
         ..Default::default()
     };
     eframe::run_native(
