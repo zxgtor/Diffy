@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime};
 const HEADER_H: f32 = 48.0;
 const COLHEAD_H: f32 = 28.0;
 const ROW_H: f32 = 26.0;
-const GUTTER: f32 = 64.0;
+const GUTTER: f32 = 40.0;
 const STATUS_H: f32 = 36.0;
 /// 修改时间相差不超过这么多秒算相同（有些文件系统只精确到 2 秒）。
 const TIME_TOLERANCE: u64 = 2;
@@ -596,7 +596,7 @@ impl FolderCompare {
                     }
                     // 中间一栏：只在一边的显示复制箭头；比较过内容的显示 = 或 ≠
                     let gc = pos2(rect.min.x + half + GUTTER / 2.0, rect.center().y);
-                    let pill_r = Rect::from_center_size(gc, vec2(44.0, 18.0));
+                    let pill_r = Rect::from_center_size(gc, vec2(32.0, 18.0));
                     let orphan = matches!(n.status, Status::OnlyLeft | Status::OnlyRight);
                     let pill_hover = orphan && ui.rect_contains_pointer(pill_r);
                     match (n.status, n.content) {
