@@ -66,3 +66,7 @@ $env:RUSTFLAGS = "-C target-feature=+crt-static"; cargo build --release
 ```
 
 The result is `target\release\diffy.exe`. Built with [egui](https://github.com/emilk/egui).
+
+## License
+
+[MIT](LICENSE)
