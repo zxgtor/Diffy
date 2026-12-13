@@ -6,5 +6,6 @@ edition = "2024"
 [dependencies]
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 eframe = "0.38.0"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp", "ico", "tiff"] }
 rfd = "0.18.0"
 similar = "3.3.0"

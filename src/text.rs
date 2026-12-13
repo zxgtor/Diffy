@@ -12,7 +12,7 @@ const ROW_H: f32 = 22.0;
 /// 每栏最左边放复制箭头的那一列。
 const ARROW_W: f32 = 24.0;
 const NUM_W: f32 = 46.0;
-const GUTTER: f32 = 64.0;
+const GUTTER: f32 = 16.0;
 /// 卡片头部：路径栏 + 文件信息行。
 const HEADER_H: f32 = 72.0;
 /// 最左边缩略条的宽度和它与卡片的间距。
@@ -349,7 +349,7 @@ impl TextCompare {
                 (true, n, None) => format!("{n} diffs"),
             };
             ui.add_space(4.0);
-            ui.colored_label(MUTED, counter);
+            ui.colored_label(MUTED(), counter);
             ui.add_space(4.0);
             separator(ui);
             if tool_button(ui, Icon::ToRight, "Copy Right", false, cur.is_some()).clicked() {
@@ -401,7 +401,7 @@ impl TextCompare {
         card(&p, rcard);
         if ui.input(|i| !i.raw.hovered_files.is_empty()) {
             for r in [lcard, rcard] {
-                p.rect_stroke(r, CornerRadius::same(10), Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
+                p.rect_stroke(r, CornerRadius::same(10), Stroke::new(2.0, ACCENT()), egui::StrokeKind::Inside);
             }
         }
 
@@ -421,19 +421,19 @@ impl TextCompare {
                 .font(ui_font(12.5))
                 .hint_text("Type a path and press Enter, or click the folder icon")
                 .margin(vec2(8.0, 6.0));
-            p.rect_filled(path_r, CornerRadius::same(6), BG);
-            p.rect_stroke(path_r, CornerRadius::same(6), Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+            p.rect_filled(path_r, CornerRadius::same(6), BG());
+            p.rect_stroke(path_r, CornerRadius::same(6), Stroke::new(1.0, BORDER()), egui::StrokeKind::Inside);
             let resp = ui.put(path_r, edit.frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 6))));
             if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 side.path = side.edit.trim().trim_matches('"').to_string();
                 reload = true;
             }
-            if icon_button(ui, &p, open_r, Icon::Folder, FAINT, true, ("open", left), "Open file").clicked() {
+            if icon_button(ui, &p, open_r, Icon::Folder, FAINT(), true, ("open", left), "Open file").clicked() {
                 pick = Some(left);
             }
             let can = side.dirty && !side.lossy;
             let tip = if side.lossy { "Not UTF-8, cannot save" } else if can { "Save this file" } else { "No changes" };
-            let color = if can { ACCENT } else { Color32::from_rgb(0xC8, 0xD0, 0xDB) };
+            let color = if can { ACCENT() } else { crate::theme::pick(Color32::from_rgb(0xC8, 0xD0, 0xDB), Color32::from_rgb(0x4A, 0x51, 0x5C)) };
             if icon_button(ui, &p, save_r, Icon::Save, color, can, ("save", left), tip).clicked() {
                 save = Some(left);
             }
@@ -442,14 +442,14 @@ impl TextCompare {
             let mut x = x0 + 2.0;
             if !side.path.is_empty() && side.mtime.is_some() {
                 for item in side.info() {
-                    let r = p.text(pos2(x, y), egui::Align2::LEFT_CENTER, item, ui_font(12.0), MUTED);
+                    let r = p.text(pos2(x, y), egui::Align2::LEFT_CENTER, item, ui_font(12.0), MUTED());
                     x = r.max.x + 16.0;
                 }
             }
             if side.dirty {
-                p.text(pos2(x, y), egui::Align2::LEFT_CENTER, "Modified", ui_font(12.0), DIFF_FG);
+                p.text(pos2(x, y), egui::Align2::LEFT_CENTER, "Modified", ui_font(12.0), DIFF_FG());
             }
-            p.hline(card_r.x_range(), card_r.min.y + HEADER_H, Stroke::new(1.0, LINE));
+            p.hline(card_r.x_range(), card_r.min.y + HEADER_H, Stroke::new(1.0, LINE()));
         }
         if let Some(left) = save {
             self.save_side(left);
@@ -471,7 +471,7 @@ impl TextCompare {
         if !self.loaded {
             for r in [lcard, rcard] {
                 let c = pos2(r.center().x, body_top + 80.0);
-                p.text(c, egui::Align2::CENTER_CENTER, "Choose files above, or drop files here", ui_font(13.5), FAINT);
+                p.text(c, egui::Align2::CENTER_CENTER, "Choose files above, or drop files here", ui_font(13.5), FAINT());
             }
             return;
         }
@@ -484,36 +484,54 @@ impl TextCompare {
     /// 最左边的缩略条：按位置标出每处差异，点一下跳过去。
     fn overview(&mut self, ui: &mut egui::Ui, strip: Rect) {
         let p = ui.painter();
-        p.rect_filled(strip, CornerRadius::same(4), CARD);
-        p.rect_stroke(strip, CornerRadius::same(4), Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+        p.rect_filled(strip, CornerRadius::same(4), CARD());
+        p.rect_stroke(strip, CornerRadius::same(4), Stroke::new(1.0, BORDER()), egui::StrokeKind::Inside);
         let total = self.rows.len().max(1) as f32;
         let inner = strip.shrink2(vec2(2.0, 3.0));
         let y_of = |row: f32| inner.min.y + inner.height() * row / total;
         for (h, hk) in self.hunks.iter().enumerate() {
             let color = match hk.kind {
-                Kind::Delete => DEL_S,
-                Kind::Insert => INS_S,
-                _ => WORD_FG,
+                Kind::Delete => DEL_S(),
+                Kind::Insert => INS_S(),
+                _ => WORD_FG(),
             };
             let (a, b) = (y_of(hk.rows.start as f32), y_of(hk.rows.end as f32));
             let r = Rect::from_min_max(pos2(inner.min.x, a), pos2(inner.max.x, b.max(a + 2.0)));
-            p.rect_filled(r, 0.0, if Some(h) == self.current { ACCENT } else { color });
+            p.rect_filled(r, 0.0, if Some(h) == self.current { ACCENT() } else { color });
         }
         // 当前能看到的范围
         let (first, count) = self.view;
         if count > 0.0 {
             let r = Rect::from_min_max(pos2(strip.min.x, y_of(first)), pos2(strip.max.x, y_of(first + count).min(strip.max.y)));
-            p.rect_stroke(r, CornerRadius::same(2), Stroke::new(1.5, MUTED), egui::StrokeKind::Inside);
+            p.rect_stroke(r, CornerRadius::same(2), Stroke::new(1.5, MUTED()), egui::StrokeKind::Inside);
         }
         let resp = ui.interact(strip, ui.scope_id().with("overview"), Sense::click_and_drag()).on_hover_text("Click to jump here");
+        // 文件很长时每处差异只有一两个像素高，很难点中：离鼠标 6 像素以内最近的那一处就算点中
+        let near = |y: f32| {
+            self.hunks
+                .iter()
+                .enumerate()
+                .map(|(h, hk)| {
+                    let (a, b) = (y_of(hk.rows.start as f32), y_of(hk.rows.end as f32).max(y_of(hk.rows.start as f32) + 2.0));
+                    (h, if y < a { a - y } else if y > b { y - b } else { 0.0 })
+                })
+                .filter(|&(_, d)| d <= 6.0)
+                .min_by(|x, y| x.1.total_cmp(&y.1))
+                .map(|(h, _)| h)
+        };
+        if let Some(pos) = resp.hover_pos() {
+            if !resp.dragged() && near(pos.y).is_some() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+        }
         if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged()) {
-            let row = (((pos.y - inner.min.y) / inner.height()).clamp(0.0, 1.0) * total) as usize;
-            // 让点中的位置落在可见区域中间
-            let half = (count / 2.0) as usize;
-            self.scroll_to = Some(row.saturating_sub(half) + 3);
-            if resp.clicked() {
-                if let Some(h) = self.hunks.iter().position(|hk| hk.rows.end > row) {
-                    self.current = Some(h);
+            match near(pos.y).filter(|_| resp.clicked()) {
+                Some(h) => self.goto(h),
+                None => {
+                    let row = (((pos.y - inner.min.y) / inner.height()).clamp(0.0, 1.0) * total) as usize;
+                    // 让点中的位置落在可见区域中间
+                    let half = (count / 2.0) as usize;
+                    self.scroll_to = Some(row.saturating_sub(half) + 3);
                 }
             }
         }
@@ -547,7 +565,7 @@ impl TextCompare {
                 let rr = Rect::from_min_size(pos2(rect.min.x + half + GUTTER, rect.min.y), vec2(half, ROW_H));
                 if Some(i) == self.cursor {
                     for r in [lr, rr] {
-                        ui.painter().rect_filled(r, 0.0, HOVER);
+                        ui.painter().rect_filled(r, 0.0, HOVER());
                     }
                 }
                 let (lj, rj) = self.row_jobs(row, &font);
@@ -555,7 +573,7 @@ impl TextCompare {
                 paint_line(ui, rr, row.kind, false, row.right, rj);
                 if row.hunk.is_some() && row.hunk == self.current {
                     for r in [lr, rr] {
-                        ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(3.0, ROW_H)), 0.0, ACCENT);
+                        ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(3.0, ROW_H)), 0.0, ACCENT());
                     }
                 }
                 if resp.clicked() {
@@ -563,7 +581,7 @@ impl TextCompare {
                 }
                 // 每处差异的第一行，两边各放一个复制箭头：左边 → 复制到右边，右边 ← 复制到左边
                 if let Some(h) = row.hunk.filter(|&h| self.hunks[h].rows.start == i) {
-                    let color = if Some(h) == self.current { ACCENT } else { MUTED };
+                    let color = if Some(h) == self.current { ACCENT() } else { MUTED() };
                     let la = Rect::from_center_size(pos2(lr.min.x + ARROW_W / 2.0 + 1.0, lr.center().y), vec2(20.0, 20.0));
                     let ra = Rect::from_center_size(pos2(rr.min.x + ARROW_W / 2.0 + 1.0, rr.center().y), vec2(20.0, 20.0));
                     let p = ui.painter().clone();
@@ -588,9 +606,9 @@ impl TextCompare {
                     let (l0, l1) = (y(hk.rows.start), y(hk.rows.start + hk.old.len()));
                     let (r0, r1) = (y(hk.rows.start), y(hk.rows.start + hk.new.len()));
                     let (fill, stroke) = match hk.kind {
-                        Kind::Delete => (DEL, DEL_S),
-                        Kind::Insert => (INS, INS_S),
-                        _ => (CHG, CHG_S),
+                        Kind::Delete => (DEL(), DEL_S()),
+                        Kind::Insert => (INS(), INS_S()),
+                        _ => (CHG(), CHG_S()),
                     };
                     connector(&p, gx, GUTTER, (l0, l1), (r0, r1), fill, stroke);
                 }
@@ -620,13 +638,13 @@ impl TextCompare {
         for (k, (label, num, job)) in [("L", row.and_then(|r| r.left), lj), ("R", row.and_then(|r| r.right), rj)].into_iter().enumerate() {
             let r = Rect::from_min_size(pos2(rect.min.x, rect.min.y + 4.0 + k as f32 * line_h), vec2(rect.width(), line_h));
             let pc = p.with_clip_rect(r.shrink2(vec2(1.0, 0.0)));
-            pc.text(pos2(r.min.x + 14.0, r.center().y), egui::Align2::LEFT_CENTER, label, ui_font(12.0), FAINT);
+            pc.text(pos2(r.min.x + 14.0, r.center().y), egui::Align2::LEFT_CENTER, label, ui_font(12.0), FAINT());
             let n = num.map(|n| (n + 1).to_string()).unwrap_or_default();
-            pc.text(pos2(r.min.x + 30.0 + NUM_W - 10.0, r.center().y), egui::Align2::RIGHT_CENTER, n, mono_font(12.0), LINENO);
+            pc.text(pos2(r.min.x + 30.0 + NUM_W - 10.0, r.center().y), egui::Align2::RIGHT_CENTER, n, mono_font(12.0), LINENO());
             let g = pc.layout_job(job);
-            pc.galley(pos2(r.min.x + 30.0 + NUM_W + 4.0, r.center().y - g.size().y / 2.0), g, INK);
+            pc.galley(pos2(r.min.x + 30.0 + NUM_W + 4.0, r.center().y - g.size().y / 2.0), g, INK());
         }
-        p.hline(rect.shrink2(vec2(10.0, 0.0)).x_range(), rect.min.y + 4.0 + line_h, Stroke::new(1.0, LINE));
+        p.hline(rect.shrink2(vec2(10.0, 0.0)).x_range(), rect.min.y + 4.0 + line_h, Stroke::new(1.0, LINE()));
     }
 
     /// 生成左右两边这一行要画的文字。修改过的行再按词对比一次，把变化的词标红。
@@ -635,7 +653,7 @@ impl TextCompare {
         let r = row.right.map(|i| self.right.lines[i].as_str()).unwrap_or("");
         let mut lj = LayoutJob::default();
         let mut rj = LayoutJob::default();
-        let plain = TextFormat { font_id: font.clone(), color: INK, ..Default::default() };
+        let plain = TextFormat { font_id: font.clone(), color: INK(), ..Default::default() };
         if row.kind == Kind::Replace && row.left.is_some() && row.right.is_some() {
             // 按“词”对比：连续的字母数字算一个词，其他字符各算一个，这样高亮不会太碎。
             let lt = tokens(l);
@@ -646,7 +664,7 @@ impl TextCompare {
                 let fmt = if tag == DiffTag::Equal {
                     plain.clone()
                 } else {
-                    TextFormat { color: WORD_FG, ..plain.clone() }
+                    TextFormat { color: WORD_FG(), ..plain.clone() }
                 };
                 if !old.is_empty() {
                     lj.append(&expand_tabs(&lt[old].concat()), 0.0, fmt.clone());
@@ -667,26 +685,26 @@ impl TextCompare {
         let y = rect.center().y;
         let mut x = rect.min.x + 4.0;
         if let Some(msg) = &self.message {
-            p.text(pos2(x, y), egui::Align2::LEFT_CENTER, msg, ui_font(12.5), DIFF_FG);
+            p.text(pos2(x, y), egui::Align2::LEFT_CENTER, msg, ui_font(12.5), DIFF_FG());
             return;
         }
         if !self.loaded {
             return;
         }
         let total = if self.hunks.is_empty() { "Identical".to_string() } else { format!("{} difference section(s)", self.hunks.len()) };
-        let r = p.text(pos2(x, y), egui::Align2::LEFT_CENTER, total, ui_font(12.0), INK2);
+        let r = p.text(pos2(x, y), egui::Align2::LEFT_CENTER, total, ui_font(12.0), INK2());
         x = r.max.x + 18.0;
         let count = |k: Kind| self.hunks.iter().filter(|h| h.kind == k).count();
-        for (label, color, k) in [("Changed", CHG_S, Kind::Replace), ("Deleted", DEL_S, Kind::Delete), ("Added", INS_S, Kind::Insert)] {
+        for (label, color, k) in [("Changed", CHG_S(), Kind::Replace), ("Deleted", DEL_S(), Kind::Delete), ("Added", INS_S(), Kind::Insert)] {
             p.rect_filled(Rect::from_center_size(pos2(x + 4.0, y), vec2(8.0, 8.0)), CornerRadius::same(2), color);
-            let r = p.text(pos2(x + 14.0, y), egui::Align2::LEFT_CENTER, format!("{label} {}", count(k)), ui_font(12.0), MUTED);
+            let r = p.text(pos2(x + 14.0, y), egui::Align2::LEFT_CENTER, format!("{label} {}", count(k)), ui_font(12.0), MUTED());
             x = r.max.x + 18.0;
         }
         if self.timed_out {
-            p.text(pos2(x, y), egui::Align2::LEFT_CENTER, "Large file: used a faster, less exact diff", ui_font(12.0), DIFF_FG);
+            p.text(pos2(x, y), egui::Align2::LEFT_CENTER, "Large file: used a faster, less exact diff", ui_font(12.0), DIFF_FG());
         }
         let t = format!("Load time: {:.2} s", self.load_time.as_secs_f32());
-        p.text(pos2(rect.max.x - 4.0, y), egui::Align2::RIGHT_CENTER, t, ui_font(12.0), MUTED);
+        p.text(pos2(rect.max.x - 4.0, y), egui::Align2::RIGHT_CENTER, t, ui_font(12.0), MUTED());
     }
 }
 
@@ -694,8 +712,8 @@ impl TextCompare {
 fn arrow_button(ui: &egui::Ui, p: &egui::Painter, r: Rect, right: bool, color: Color32, id: impl std::hash::Hash + std::fmt::Debug, tip: &str) -> egui::Response {
     let resp = ui.interact(r, ui.scope_id().with(id), Sense::click()).on_hover_text(tip);
     let color = if resp.hovered() {
-        p.rect_filled(r, CornerRadius::same(5), HOVER);
-        ACCENT
+        p.rect_filled(r, CornerRadius::same(5), HOVER());
+        ACCENT()
     } else {
         color
     };
@@ -708,12 +726,12 @@ fn paint_fold(ui: &egui::Ui, rect: Rect, row: &Row) {
     let p = ui.painter_at(rect);
     let y = rect.center().y;
     let label = if row.kind == Kind::Equal { format!("{} identical lines", row.fold) } else { format!("{} different lines", row.fold) };
-    let g = p.layout_no_wrap(label, ui_font(11.5), FAINT);
+    let g = p.layout_no_wrap(label, ui_font(11.5), FAINT());
     let c = rect.center().x;
     let gap = g.size().x / 2.0 + 10.0;
-    p.hline(rect.min.x + 8.0..=c - gap, y, Stroke::new(1.0, BORDER));
-    p.hline(c + gap..=rect.max.x - 8.0, y, Stroke::new(1.0, BORDER));
-    p.galley(pos2(c - g.size().x / 2.0, y - g.size().y / 2.0), g, FAINT);
+    p.hline(rect.min.x + 8.0..=c - gap, y, Stroke::new(1.0, BORDER()));
+    p.hline(c + gap..=rect.max.x - 8.0, y, Stroke::new(1.0, BORDER()));
+    p.galley(pos2(c - g.size().x / 2.0, y - g.size().y / 2.0), g, FAINT());
 }
 
 /// 把一行切成词：连续的英文字母/数字/下划线算一个词，其他每个字符单独算。
@@ -744,19 +762,6 @@ fn expand_tabs(s: &str) -> String {
     s.replace('\t', "    ")
 }
 
-/// 12345678 → "12,345,678"
-fn group_digits(n: u64) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
-
 /// 画一侧的一行：底色、行号、文字。这一侧没有对应行时画斜线。最左边留出放箭头的一列。
 fn paint_line(ui: &egui::Ui, rect: Rect, kind: Kind, left: bool, line: Option<usize>, job: LayoutJob) {
     let p = ui.painter_at(rect);
@@ -768,16 +773,16 @@ fn paint_line(ui: &egui::Ui, rect: Rect, kind: Kind, left: bool, line: Option<us
     };
     let bg = match kind {
         Kind::Equal => Color32::TRANSPARENT,
-        Kind::Replace => CHG,
+        Kind::Replace => CHG(),
         Kind::Delete | Kind::Insert => {
-            if left { DEL } else { INS }
+            if left { DEL() } else { INS() }
         }
     };
     p.rect_filled(rect, 0.0, bg);
     let x = rect.min.x + ARROW_W;
-    p.text(pos2(x + NUM_W - 10.0, rect.center().y), egui::Align2::RIGHT_CENTER, (i + 1).to_string(), mono_font(12.0), LINENO);
+    p.text(pos2(x + NUM_W - 10.0, rect.center().y), egui::Align2::RIGHT_CENTER, (i + 1).to_string(), mono_font(12.0), LINENO());
     let g = p.layout_job(job);
-    p.galley(pos2(x + NUM_W + 4.0, rect.center().y - g.size().y / 2.0), g, INK);
+    p.galley(pos2(x + NUM_W + 4.0, rect.center().y - g.size().y / 2.0), g, INK());
 }
 
 /// 中缝里的连接带：左边 l0..l1 连到右边 r0..r1，上下两条 S 形曲线。

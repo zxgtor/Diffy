@@ -24,10 +24,22 @@ const STATUS_H: f32 = 36.0;
 const TIME_TOLERANCE: u64 = 2;
 
 /// 行的颜色：蓝 = 只在这一边有，红 = 这一边较新（或不同），灰 = 两边相同，黑 = 较旧的一边或还没比较。
-const RED: Color32 = Color32::from_rgb(0xD3, 0x2F, 0x2F);
-const BLUE: Color32 = Color32::from_rgb(0x25, 0x63, 0xEB);
-const BLUE_SOFT: Color32 = Color32::from_rgb(0xE4, 0xEC, 0xFD);
-const GRAY: Color32 = Color32::from_rgb(0x9A, 0xA4, 0xB2);
+#[allow(non_snake_case)]
+fn RED() -> Color32 {
+    pick(Color32::from_rgb(0xD3, 0x2F, 0x2F), Color32::from_rgb(0xFF, 0x6B, 0x6B))
+}
+#[allow(non_snake_case)]
+fn BLUE() -> Color32 {
+    pick(Color32::from_rgb(0x25, 0x63, 0xEB), Color32::from_rgb(0x6E, 0xA0, 0xFF))
+}
+#[allow(non_snake_case)]
+fn BLUE_SOFT() -> Color32 {
+    pick(Color32::from_rgb(0xE4, 0xEC, 0xFD), Color32::from_rgb(0x22, 0x31, 0x4F))
+}
+#[allow(non_snake_case)]
+fn GRAY() -> Color32 {
+    pick(Color32::from_rgb(0x9A, 0xA4, 0xB2), Color32::from_rgb(0x6B, 0x75, 0x84))
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Status {
@@ -478,7 +490,7 @@ impl FolderCompare {
         card(&p, rcard);
         if ui.input(|i| !i.raw.hovered_files.is_empty()) {
             for r in [lcard, rcard] {
-                p.rect_stroke(r, CornerRadius::same(10), Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
+                p.rect_stroke(r, CornerRadius::same(10), Stroke::new(2.0, ACCENT()), egui::StrokeKind::Inside);
             }
         }
         // 卡片头部：路径框 + 选择文件夹按钮；下面是列标题
@@ -490,8 +502,8 @@ impl FolderCompare {
             let y0 = card_r.min.y + 10.0;
             let open_r = Rect::from_min_size(pos2(card_r.max.x - 38.0, y0), vec2(28.0, 28.0));
             let path_r = Rect::from_min_max(pos2(x0, y0), pos2(open_r.min.x - 6.0, y0 + 28.0));
-            p.rect_filled(path_r, CornerRadius::same(6), BG);
-            p.rect_stroke(path_r, CornerRadius::same(6), Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+            p.rect_filled(path_r, CornerRadius::same(6), BG());
+            p.rect_stroke(path_r, CornerRadius::same(6), Stroke::new(1.0, BORDER()), egui::StrokeKind::Inside);
             let te = egui::TextEdit::singleline(edit)
                 .font(ui_font(12.5))
                 .hint_text("Type a folder path and press Enter, or click the folder icon")
@@ -502,13 +514,13 @@ impl FolderCompare {
                 if left { self.left = v } else { self.right = v }
                 reload = true;
             }
-            if icon_button(ui, &p, open_r, Icon::Folder, FAINT, true, ("fopen", left), "Choose folder").clicked() {
+            if icon_button(ui, &p, open_r, Icon::Folder, FAINT(), true, ("fopen", left), "Choose folder").clicked() {
                 pick = Some(left);
             }
-            p.hline(card_r.x_range(), card_r.min.y + HEADER_H, Stroke::new(1.0, LINE));
+            p.hline(card_r.x_range(), card_r.min.y + HEADER_H, Stroke::new(1.0, LINE()));
             let ch = Rect::from_min_size(pos2(card_r.min.x, card_r.min.y + HEADER_H), vec2(card_r.width(), COLHEAD_H));
-            paint_cols(&p, ch, 14.0, "Name", "Size", "Modified", FAINT, ui_font(12.0));
-            p.hline(ch.x_range(), ch.max.y, Stroke::new(1.0, LINE));
+            paint_cols(&p, ch, 14.0, "Name", "Size", "Modified", FAINT(), ui_font(12.0));
+            p.hline(ch.x_range(), ch.max.y, Stroke::new(1.0, LINE()));
         }
         if let Some(left) = pick {
             if let Some(f) = rfd::FileDialog::new().pick_folder() {
@@ -529,7 +541,7 @@ impl FolderCompare {
         if !self.opened {
             for r in [lcard, rcard] {
                 let h = "Choose folders above, or drop folders here";
-                p.text(pos2(r.center().x, body_top + 80.0), egui::Align2::CENTER_CENTER, h, ui_font(13.5), FAINT);
+                p.text(pos2(r.center().x, body_top + 80.0), egui::Align2::CENTER_CENTER, h, ui_font(13.5), FAINT());
             }
             return;
         }
@@ -558,11 +570,11 @@ impl FolderCompare {
                     let rr = Rect::from_min_size(pos2(rect.min.x + half + GUTTER, rect.min.y), vec2(half, ROW_H));
                     let selected = self.selected.as_deref() == Some(n.rel.as_path());
                     if selected {
-                        p.rect_filled(lr, 0.0, ACCENT_SOFT);
-                        p.rect_filled(rr, 0.0, ACCENT_SOFT);
+                        p.rect_filled(lr, 0.0, ACCENT_SOFT());
+                        p.rect_filled(rr, 0.0, ACCENT_SOFT());
                     } else if resp.hovered() {
-                        p.rect_filled(lr, 0.0, HOVER);
-                        p.rect_filled(rr, 0.0, HOVER);
+                        p.rect_filled(lr, 0.0, HOVER());
+                        p.rect_filled(rr, 0.0, HOVER());
                     }
                     for (r, meta, left) in [(lr, n.left, true), (rr, n.right, false)] {
                         let Some(m) = meta else { continue };
@@ -576,7 +588,7 @@ impl FolderCompare {
                             chevron(&pp, pos2(x + 5.0, cy), open, fg);
                         }
                         let ir = Rect::from_min_size(pos2(x + 14.0, cy - 7.5), vec2(15.0, 15.0));
-                        let icol = if n.is_dir { FOLDER } else if n.status == Status::Same { FAINT } else { fg };
+                        let icol = if n.is_dir { FOLDER() } else if n.status == Status::Same { FAINT() } else { fg };
                         paint_icon(&pp, ir, if n.is_dir { Icon::Folder } else { Icon::File }, icol);
                         let size = if n.is_dir { String::new() } else { human_size(m.size) };
                         let time = m.modified.map(fmt_time).unwrap_or_default();
@@ -590,15 +602,15 @@ impl FolderCompare {
                     match (n.status, n.content) {
                         (Status::OnlyLeft | Status::OnlyRight, _) => {
                             // 只在一边：圆角底 + 实心箭头，点了复制到另一边
-                            let (bg, fg) = if pill_hover { (BLUE, Color32::WHITE) } else { (BLUE_SOFT, BLUE) };
+                            let (bg, fg) = if pill_hover { (BLUE(), Color32::WHITE) } else { (BLUE_SOFT(), BLUE()) };
                             p.rect_filled(pill_r, CornerRadius::same(9), bg);
                             solid_arrow(p, gc, n.status == Status::OnlyLeft, fg);
                         }
                         (_, Some(true)) => {
-                            p.text(gc, egui::Align2::CENTER_CENTER, "=", ui_font(15.0), FAINT);
+                            p.text(gc, egui::Align2::CENTER_CENTER, "=", ui_font(15.0), FAINT());
                         }
                         (_, Some(false)) => {
-                            p.text(gc, egui::Align2::CENTER_CENTER, "≠", ui_font(15.0), RED);
+                            p.text(gc, egui::Align2::CENTER_CENTER, "≠", ui_font(15.0), RED());
                         }
                         _ => {}
                     }
@@ -654,13 +666,13 @@ impl FolderCompare {
         let y = rect.center().y;
         let mut x = rect.min.x + 4.0;
         if let Some(msg) = &self.message {
-            p.text(pos2(x, y), egui::Align2::LEFT_CENTER, msg, ui_font(12.5), DIFF_FG);
+            p.text(pos2(x, y), egui::Align2::LEFT_CENTER, msg, ui_font(12.5), DIFF_FG());
             return;
         }
         if let Some(job) = &self.job {
             let (d, t) = (job.done.load(Ordering::Relaxed), job.total.load(Ordering::Relaxed));
             let text = if t == 0 { format!("Scanning folders… {d}") } else { format!("Comparing contents {d} / {t}") };
-            p.text(pos2(x, y), egui::Align2::LEFT_CENTER, text, ui_font(12.0), MUTED);
+            p.text(pos2(x, y), egui::Align2::LEFT_CENTER, text, ui_font(12.0), MUTED());
             return;
         }
         if !self.opened {
@@ -669,17 +681,17 @@ impl FolderCompare {
         let mut c = Counts::default();
         count(&self.tree, &mut c);
         for (text, col) in [
-            (format!("{} files listed", c.total()), MUTED),
-            (format!("Different {}", c.diff), RED),
-            (format!("Newer {}", c.newer), RED),
-            (format!("Orphans {}", c.orphan), BLUE),
-            (format!("Same {}", c.same), GRAY),
+            (format!("{} files listed", c.total()), MUTED()),
+            (format!("Different {}", c.diff), RED()),
+            (format!("Newer {}", c.newer), RED()),
+            (format!("Orphans {}", c.orphan), BLUE()),
+            (format!("Same {}", c.same), GRAY()),
         ] {
             x = p.text(pos2(x, y), egui::Align2::LEFT_CENTER, text, ui_font(12.0), col).max.x + 18.0;
         }
         if let Some(e) = self.elapsed {
             let t = format!("Time: {:.2} s", e.as_secs_f32());
-            p.text(pos2(rect.max.x - 4.0, y), egui::Align2::RIGHT_CENTER, t, ui_font(12.0), MUTED);
+            p.text(pos2(rect.max.x - 4.0, y), egui::Align2::RIGHT_CENTER, t, ui_font(12.0), MUTED());
         }
     }
 
@@ -721,18 +733,18 @@ fn side_color(n: &Node, left: bool) -> Color32 {
         let gap = a.duration_since(b).or_else(|_| b.duration_since(a)).map_or(0, |d| d.as_secs());
         (gap > TIME_TOLERANCE).then_some(a > b)
     };
-    let by_newer = |newer_left: bool| if newer_left == left { RED } else { INK };
+    let by_newer = |newer_left: bool| if newer_left == left { RED() } else { INK() };
     match n.status {
-        Status::Same => GRAY,
-        Status::OnlyLeft | Status::OnlyRight => BLUE,
+        Status::Same => GRAY(),
+        Status::OnlyLeft | Status::OnlyRight => BLUE(),
         Status::LeftNewer => by_newer(true),
         Status::RightNewer => by_newer(false),
         Status::Different if !n.is_dir => match newer_is_left(n.left, n.right) {
             Some(newer_left) => by_newer(newer_left),
-            None => RED,
+            None => RED(),
         },
-        Status::Different => RED,
-        Status::Unknown => INK,
+        Status::Different => RED(),
+        Status::Unknown => INK(),
     }
 }
 
