@@ -185,13 +185,20 @@ impl eframe::App for DiffyApp {
     }
 }
 
+/// 窗口左上角和任务栏用的图标。
+fn window_icon() -> egui::IconData {
+    let img = image::load_from_memory(include_bytes!("../assets/icon.png")).expect("bad icon").to_rgba8();
+    egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() }
+}
+
 fn main() -> eframe::Result {
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Diffy")
             .with_inner_size([1320.0, 820.0])
-            .with_min_inner_size([1060.0, 560.0]),
+            .with_min_inner_size([1060.0, 560.0])
+            .with_icon(window_icon()),
         ..Default::default()
     };
     eframe::run_native(
